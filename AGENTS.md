@@ -8,12 +8,20 @@ Unlike the previous monorepo approach (which assembled bundles individually via 
 
 ### What gets installed
 
-| Package | Source | Contents |
+以 `pom.xml` 的 `copy-sibling-debs` / dp 两个 `maven-dependency-plugin` 执行和 `src/main/resources/Dockerfile` 为准：
+
+| 镜像内文件 | Maven 坐标 | 内容 |
 |---------|--------|----------|
 | `kura-core.deb` | `org.eclipse.kura:gateway:6.0.0-SNAPSHOT:deb` | Core runtime, plugins, framework |
-| `kura-management-ui.deb` | `org.eclipse.kura:kura-management-ui-distrib:3.0.0-SNAPSHOT:deb` | Web UI (web2) + commons-csv + console favicons |
+| `kura-management-ui.deb` | `org.eclipse.kura:kura-management-ui-distrib:3.0.0-SNAPSHOT:deb` | GWT Web UI (web2) |
 | `kura-deployment.deb` | `org.eclipse.kura:kura-deployment.distrib:2.0.0-SNAPSHOT:deb` | Deployment agent + REST packages |
-| yofc `.dp` files | `com.yofc.iot:yofc-iot-*:0.0.1-SNAPSHOT:dp` | Optional deployment packages (gated by `-Ddist.dp.skip=false`) |
+| `kura-wires.deb` | `org.eclipse.kura:kura-wires.distrib:3.0.0-SNAPSHOT:deb` | Wires 数据流编排 |
+| `kura-yofc-runtime.dp` | `org.eclipse.kura:kura-yofc-runtime.dp:1.0.0-SNAPSHOT:dp` | YOFC 运行时支持库（部署包） |
+| yofc `.dp` ×3 | `com.yofc.iot:{yofc-iot-api-comp,yofc-iot-apps-comp,yofc-iot-apps-opcuaserver}:0.0.1-SNAPSHOT:dp` | YOFC 业务部署包 |
+
+`.dp` 默认随镜像安装（POM 属性 `dist.dp.skip=false`）；`-Ddist.dp.skip=true` 或 Docker 构建参数 `KURA_SKIP_DPS=true` 才跳过。三个 sibling deb 写入 `framework/sibling-install-order`，顺序为 `management-ui deployment wires`；`.dp` 复制到 `kura/packages/` 并经 `dp-register` 登记。
+
+构建期硬校验：每个 deb 的 `Package`、`Architecture` 必须与目标 ABI 一致；Core 的 `Provides` 与 sibling 的 `Pre-Depends` 中 `kura-core-osgi-api2` 代际必须成对，不一致直接失败。解包后若为 API2 代，再运行 `kura_framework_config.py --check-api` 核对。入口为 `kura-container-bootstrap.py run`，运行身份 `kurad`（uid/gid 122），卷为 `/load` 与 `/var/lib/kura`。
 
 ### Why `dpkg -x` instead of `dpkg -i`
 
@@ -30,14 +38,16 @@ mvn -f kura-docker/pom.xml clean install
 
 ### Add a sibling to the Docker image
 
-1. Add a `<artifactItem>` in `pom.xml` under `copy-sibling-debs`
-2. Add `dpkg -x /tmp/debs/<name>.deb /` in the Dockerfile
-3. Add `echo "<sibling-name>"` to the sibling-install-order section
+1. 在 `pom.xml` 加 deb 坐标（core/sibling deb 与 `.dp` 是两个独立的 `maven-dependency-plugin` 执行，后者带 `<skip>${dist.dp.skip}</skip>`）
+2. 在 Dockerfile 的 `for name in …` 列表与 `dpkg-deb -x` 循环中加入 `/tmp/inputs/debs/<name>.deb`
+3. 在 Dockerfile 的 `sibling-install-order` 段加入 `echo "<sibling-name>"`
 
 ### Build with yofc .dp packages
 
+`.dp` 默认包含；需要排除时：
+
 ```bash
-mvn -f kura-docker/pom.xml clean install -Ddist.dp.skip=false
+mvn -f kura-docker/pom.xml clean install -Ddist.dp.skip=true
 ```
 
 ## File Layout
@@ -50,6 +60,8 @@ kura-docker/
     ├── Dockerfile              # Alpine + dpkg -x installation
     └── bin/                    # Runtime scripts (entry-point, dp-install, etc.)
 ```
+
+`src/main/resources/` 另含 `Dockerfile.softhsm`（可选 SoftHSM file-token 镜像）、`log4j/log4j.xml`（容器日志走 Console appender）、`snapshots/snapshot_0.xml`（容器初始快照）和 `bin/kura-container-bootstrap.py`（入口与 inventory）。
 
 ## Run
 
