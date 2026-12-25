@@ -13,7 +13,7 @@ Unlike the previous monorepo approach (which assembled bundles individually via 
 | 镜像内文件 | Maven 坐标 | 内容 |
 |---------|--------|----------|
 | `kura-core.deb` | `org.eclipse.kura:gateway:6.0.0-SNAPSHOT:deb` | Core runtime, plugins, framework |
-| `kura-management-ui.deb` | `org.eclipse.kura:kura-management-ui-distrib:3.0.0-SNAPSHOT:deb` | GWT Web UI (web2) |
+| `kura-management-ui.deb` | `org.eclipse.kura:kura-management-ui-distrib:3.0.0-SNAPSHOT:deb` | 本机管理后端与 React 控制台，兼容版可选 Web2 |
 | `kura-deployment.deb` | `org.eclipse.kura:kura-deployment.distrib:2.0.0-SNAPSHOT:deb` | Deployment agent + REST packages |
 | `kura-wires.deb` | `org.eclipse.kura:kura-wires.distrib:3.0.0-SNAPSHOT:deb` | Wires 数据流编排 |
 | `kura-yofc-runtime.dp` | `org.eclipse.kura:kura-yofc-runtime.dp:1.0.0-SNAPSHOT:dp` | YOFC 运行时支持库（部署包） |
@@ -69,7 +69,15 @@ kura-docker/
 docker run -d -p 443:443 --name kura kura-alpine:latest
 ```
 
-Access the management UI at `https://localhost:443` (default credentials: `admin` / `admin`).
+On a fresh volume, sign in at `https://localhost:443/console/` with `admin` / `admin`
+and change the initial password.
+
+Pass the validated `data` directory under `PERSISTENT_DIR` (default
+`/var/lib/kura/data`) to the JVM as `kura.data`. Keep `$KURA_DIR/data` as a
+compatibility symlink. Core opens the parent of the operation journal with
+`NOFOLLOW_LINKS`, so using that symlink as the JVM setting gives `UNKNOWN`
+even for unused operation IDs. Reuse the original volume on upgrade and
+check outstanding IDs against their original receipts before making changes.
 
 ## Codebase Memory MCP — Code Intelligence
 

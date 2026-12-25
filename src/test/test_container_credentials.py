@@ -356,6 +356,34 @@ class ContainerCredentials(unittest.TestCase):
         self.assertIn('-Dkura.device.name=Test Device', argv)
         self.assertEqual(env['PERSISTENT_DIR'], str(self.volume))
 
+    def test_receipts_use_the_volume_directory_on_first_start_and_restart(self):
+        volume = self.base / 'custom volume'
+        volume.mkdir(mode=0o700)
+        write(self.home / 'plugins/org.eclipse.equinox.launcher-1.8.0.jar', b'launcher-test')
+        for start in ('fresh', 'restart'):
+            with self.subTest(start=start):
+                boot = self.bootstrap(volume=volume)
+                result = boot.prepare(self.keytool)
+                boot.runtime_identity = (122, 122)
+                runtime = self.base / 'credentials', self.base / 'config'
+                with patch.object(boot, 'setup_runtime', return_value=runtime), \
+                        patch.object(B.subprocess, 'run'), patch.object(B.os, 'execve') as execute:
+                    boot.exec_runtime(result, [])
+                args = execute.call_args.args[1]
+                paths = [Path(arg.split('=', 1)[1]) for arg in args if arg.startswith('-Dkura.data=')]
+                self.assertEqual(paths, [volume / 'data'])
+                self.assertFalse(paths[0].is_symlink())
+                self.assertTrue((self.home / 'data').is_symlink())
+                self.assertTrue(paths[0].samefile(self.home / 'data'))
+
+    def test_reject_data_symlink_inside_the_persistent_volume(self):
+        external = self.base / 'other-data'
+        external.mkdir(mode=0o700)
+        (self.volume / 'data').symlink_to(external, target_is_directory=True)
+        with self.assertRaisesRegex(P.Refused, 'Unreviewed container state alias'):
+            self.prepare()
+        self.assertEqual(list(external.iterdir()), [])
+
     def test_unreadable_equinox_template_preserves_existing_configuration(self):
         boot = self.bootstrap()
         boot.runtime_identity = (os.getuid(), os.getgid())

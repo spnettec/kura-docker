@@ -610,7 +610,9 @@ class Bootstrap:
                     "-Dkura.model.id=Docker", "-Dkura.model.name=Docker", "-Dkura.serialNumber=Docker",
                     "-Dkura.bios.version=Docker", "-Dkura.firmware.version=Docker",
                     "-Dkura.device.name=" + self.env.get("KURA_DEVICE_NAME", "Kura Container Instance"),
-                    "-Dkura.home=" + str(self.home), "-Dkura.data=" + str(self.home / "data"),
+                    # Core checks the journal parent with NOFOLLOW_LINKS. The home/data
+                    # alias points at this validated directory on the persistent volume.
+                    "-Dkura.home=" + str(self.home), "-Dkura.data=" + str(self.root / "data"),
                     "-Dkura.snapshots=" + str(self.home / "user/snapshots"),
                     "-Dkura.packages=" + str(self.home / "packages"),
                     "-Ddpa.configuration=" + str(self.home / "packages/dpa.properties"),
