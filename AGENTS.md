@@ -72,6 +72,20 @@ docker run -d -p 443:443 --name kura kura-alpine:latest
 On a fresh volume, sign in at `https://localhost:443/console/` with `admin` / `admin`
 and change the initial password.
 
+For an offline smoke test, use Docker's default hostname with `--network none`
+and probe `https://127.0.0.1/console/` inside the container. Also check
+`/services/session/v1/authenticationInfo`. Publishing a port does not give
+the host access to a loopback-only network namespace.
+
+If only `lo` exists and Docker did not map the local hostname, the bootstrap
+copies the readable hosts entries to `/run/kura-container/hosts`, adds the
+current name at `127.0.1.1` and sets `jdk.net.hosts.file` for this JVM.
+The JDK then uses only that file for name resolution. Existing hostname
+mappings, explicit JVM hosts files and networks with other interfaces keep
+their own resolver settings. Use `--add-host` with a matching `--hostname`
+to supply a site-specific address. Retest the normal bridge as well as
+the offline case after changing the launcher.
+
 Pass the validated `data` directory under `PERSISTENT_DIR` (default
 `/var/lib/kura/data`) to the JVM as `kura.data`. Keep `$KURA_DIR/data` as a
 compatibility symlink. Core opens the parent of the operation journal with

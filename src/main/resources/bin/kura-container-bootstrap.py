@@ -14,6 +14,7 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -86,6 +87,40 @@ def sync_directory(directory):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def offline_hosts_option(options, directory, gid):
+    """Resolve Docker's unmapped nodename in a loopback-only namespace."""
+    prop = "-Djdk.net.hosts.file"
+    if any(token.partition("=")[0] == prop for raw in options.values() for token in shlex.split(raw)):
+        return []
+    # The JDK hosts provider replaces DNS. Never select it on a connected
+    # container or when interface discovery is unavailable.
+    try:
+        if {name for _, name in socket.if_nameindex()} != {"lo"}:
+            return []
+        hostname = socket.gethostname()
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}", hostname):
+            return []
+        source = Path("/etc/hosts")
+        if not source.stat().st_mode & stat.S_IROTH:
+            return []
+        hosts = image_asset(source)
+    except (OSError, RuntimeError):
+        # Unusual mounts and network namespaces keep the system resolver.
+        return []
+    alias = hostname.lower().encode("ascii")
+    if any(alias in line.partition(b"#")[0].lower().split()[1:] for line in hosts.splitlines()):
+        return []
+    # Do not edit Docker's mount or put a previous container's identity on the volume.
+    target = directory / "hosts"
+    with staged_file(directory) as (stage, output):
+        output.write(hosts + b"\n127.0.1.1 " + hostname.encode("ascii") + b"\n")
+        output.flush()
+        os.fchown(output.fileno(), -1, gid)
+        os.fchmod(output.fileno(), 0o440)
+        stage.replace(target)
+    return [prop + "=" + str(target)]
 
 
 def inventory(home, output=FACTORY):
@@ -571,7 +606,7 @@ class Bootstrap:
             stage.replace(configuration / "config.ini")
         os.chown(configuration, uid, gid, follow_symlinks=False)
         sync_directory(configuration)
-        return credentials, configuration
+        return credentials, configuration, offline_hosts_option(self.sanitized, RUNTIME, gid)
 
     def runtime_command(self):
         uid, gid = self.runtime_identity
@@ -610,7 +645,7 @@ class Bootstrap:
                            pass_fds=(instance_lock,))
 
     def exec_runtime(self, result, arguments):
-        credentials, configuration = self.setup_runtime(Path(result["credentialDirectory"]))
+        credentials, configuration, resolver = self.setup_runtime(Path(result["credentialDirectory"]))
         environment = dict(self.env, CREDENTIALS_DIRECTORY=str(credentials),
                            PERSISTENT_DIR=str(self.root), KURA_DIR=str(self.home))
         environment.pop("KURA_CRYPTO_SECRET_KEY", None)
@@ -621,6 +656,7 @@ class Bootstrap:
         launchers = list((self.home / "plugins").rglob("org.eclipse.equinox.launcher-*.jar"))
         self.require(len(launchers) == 1, "Container requires one Equinox launcher")
         options = shlex.split(self.sanitized.get("JAVA_OPTS", "")) + shlex.split(self.sanitized.get("JAVA_INT_OPTS", ""))
+        options.extend(resolver)
         options += ["-XX:+IgnoreUnrecognizedVMOptions", "--add-opens", "java.base/java.lang=ALL-UNNAMED",
                     "--add-opens", "java.base/java.util=ALL-UNNAMED", "--add-modules=ALL-SYSTEM",
                     "-Declipse.ignoreApp=true", "-Declipse.consoleLog=true",

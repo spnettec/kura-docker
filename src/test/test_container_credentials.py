@@ -363,6 +363,40 @@ class ContainerCredentials(unittest.TestCase):
                 boot.archive_directory(self.home / 'user', self.home / '.container-original-user')
         self.assert_retained(before, self.home)
 
+    def offline_option(self, options=None, interfaces=((1, "lo"),), hostname="gateway-1",
+                       hosts=b"127.0.0.1 localhost\n::1 localhost\n"):
+        with patch.object(B.socket, "if_nameindex", return_value=interfaces), \
+                patch.object(B.socket, "gethostname", return_value=hostname), \
+                patch.object(B, "image_asset", return_value=hosts):
+            return B.offline_hosts_option(options or {}, self.base, os.getgid())
+
+    def test_offline_hosts_preserves_aliases_and_refreshes_only_the_runtime_copy(self):
+        original = b"127.0.0.1 localhost\n192.0.2.8 other alias # gateway-1"
+        target = self.base / "hosts"
+        self.assertEqual(self.offline_option(hosts=original), ["-Djdk.net.hosts.file=" + str(target)])
+        self.assertEqual(target.read_bytes(), original + b"\n127.0.1.1 gateway-1\n")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o440)
+        self.offline_option(hostname="other.local")
+        self.assertNotIn(b"gateway-1", target.read_bytes())
+        self.assertIn(b"127.0.1.1 other.local", target.read_bytes())
+
+    def test_keep_native_resolution_for_networked_or_already_mapped_hosts(self):
+        self.assertEqual(self.offline_option(interfaces=((1, "lo"), (3, "eth0"))), [])
+        self.assertEqual(self.offline_option(interfaces=()), [])
+        self.assertEqual(self.offline_option(hosts=b"::1 localhost GATEWAY-1\n"), [])
+        self.assertEqual(self.offline_option(hostname="localhost"), [])
+        self.assertEqual(self.offline_option(hostname="bad\n127.0.0.1 fake"), [])
+        with patch.object(B.socket, "if_nameindex", side_effect=OSError):
+            self.assertEqual(B.offline_hosts_option({}, self.base, os.getgid()), [])
+        self.assertFalse((self.base / "hosts").exists())
+
+    def test_explicit_resolver_takes_precedence_from_all_jvm_option_sources(self):
+        for option in B.OPTION_NAMES:
+            with self.subTest(option=option):
+                boot = self.bootstrap({option: '-Xmx256m "-Djdk.net.hosts.file=/custom path/hosts"'})
+                boot.explicit_key()
+                self.assertEqual(self.offline_option(boot.sanitized), [])
+
     def test_runtime_argv_uses_private_credentials_and_original_custom_config_path(self):
         boot = self.bootstrap({'JAVA_OPTS': '-Xmx256m -D' + P.PROPERTY + '=test-key-1234567', 'KURA_DEVICE_NAME': 'Test Device'})
         boot.runtime_identity = (122, 122)
@@ -370,7 +404,8 @@ class ContainerCredentials(unittest.TestCase):
         write(self.home / 'plugins/org.eclipse.equinox.launcher-1.7.100.jar', b'launcher-test')
         runtime = self.base / 'run'
         credentials = runtime / 'credentials'
-        with patch.object(boot, 'setup_runtime', return_value=(credentials, runtime / 'configuration')), \
+        resolver = '-Djdk.net.hosts.file=' + str(runtime / 'hosts')
+        with patch.object(boot, 'setup_runtime', return_value=(credentials, runtime / 'configuration', [resolver])), \
                 patch.object(B.subprocess, 'run') as check, patch.object(B.os, 'execve') as execute:
             boot.exec_runtime({'credentialDirectory': str(self.volume / 'etc/kura/credentials')}, [])
         command, argv, env = execute.call_args.args
@@ -378,6 +413,7 @@ class ContainerCredentials(unittest.TestCase):
         options = ['/bin/setpriv', '--no-new-privs', '--bounding-set=-all', '--inh-caps=-all',
                    '--ambient-caps=-all', '--regid=122', '--reuid=122', '--clear-groups']
         self.assertEqual(argv[:len(options) + 1], [*options, '/usr/bin/java'])
+        self.assertLess(argv.index(resolver), argv.index('-jar'))
         self.assertEqual(check.call_args.args[0][:len(options)], options)
         self.assertEqual(env['CREDENTIALS_DIRECTORY'], str(credentials))
         self.assertFalse(any(arg.startswith('-Dosgi.console') for arg in argv))
@@ -397,7 +433,7 @@ class ContainerCredentials(unittest.TestCase):
                 boot = self.bootstrap(volume=volume)
                 result = boot.prepare(self.keytool)
                 boot.runtime_identity = (122, 122)
-                runtime = self.base / 'credentials', self.base / 'config'
+                runtime = self.base / 'credentials', self.base / 'config', []
                 with patch.object(boot, 'setup_runtime', return_value=runtime), \
                         patch.object(B.subprocess, 'run'), patch.object(B.os, 'execve') as execute:
                     boot.exec_runtime(result, [])
