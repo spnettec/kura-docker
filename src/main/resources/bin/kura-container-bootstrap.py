@@ -5,6 +5,7 @@ import base64
 import contextlib
 import errno
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,10 @@ FACTORY = Path("/usr/local/share/kura/image-state.json")
 OPTION_NAMES = ("JAVA_OPTS", "JAVA_INT_OPTS", "JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS")
 TLS_NAME = "user/security/httpskeystore.ks"
 MAX_STATE_BYTES = 16 * 1024 * 1024
+# Large Wires snapshots can exceed the ordinary state-file limit. Only the
+# numbered files that participate in key verification get the larger budget.
+SNAPSHOT = re.compile(r"user/snapshots/snapshot_[0-9]+\.xml")
+MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 STATE_DIRECTORIES = ("user", "data", "packages")
 RUNTIME = Path("/run/kura-container")
 ROOT_TOOL_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
@@ -164,9 +169,10 @@ class Bootstrap:
     def require(self, condition, message):
         self.policy.require(condition, message)
 
-    def read_data(self, path):
+    def read_data(self, path, relative):
         metadata = path.lstat()
-        return self.store.read(path, limit=MAX_STATE_BYTES, owners={metadata.st_uid})
+        limit = MAX_SNAPSHOT_BYTES if SNAPSHOT.fullmatch(relative) else MAX_STATE_BYTES
+        return self.store.read(path, limit=limit, owners={metadata.st_uid})
 
     def state_files(self):
         result = {}
@@ -183,7 +189,7 @@ class Bootstrap:
                     self.require(not path.is_symlink(), "Container state contains a symlink")
                     if path.is_file():
                         relative = str(path.relative_to(origin))
-                        data = self.read_data(path)
+                        data = self.read_data(path, relative)
                         factory = self.factory.get(relative) == hashlib.sha256(data).hexdigest()
                         if relative in result:
                             self.require(factory or result[relative][2] or result[relative][1] == data,
@@ -228,12 +234,22 @@ class Bootstrap:
         for relative, (_, data, _) in files.items():
             if relative == "data/store.save":
                 envelopes.extend(value for value in properties_values(data) if value)
-            elif re.fullmatch(r"user/snapshots/snapshot_[0-9]+\.xml", relative):
+            elif SNAPSHOT.fullmatch(relative):
                 if data.lstrip().startswith(b"<"):
                     self.require(b"<!DOCTYPE" not in data.upper(), "Unsupported snapshot document type")
-                    root = ET.fromstring(data)
-                    envelopes.extend((node.text or "").strip() for node in root.iter()
-                                     if re.fullmatch(r"[A-Za-z0-9+/]{16}-[A-Za-z0-9+/=]+", (node.text or "").strip()))
+                    # Retain only open elements, even for hundreds of thousands of channels.
+                    stack = []
+                    for event, node in ET.iterparse(io.BytesIO(data), events=("start", "end")):
+                        if event == "start":
+                            stack.append(node)
+                            continue
+                        text = (node.text or "").strip()
+                        if re.fullmatch(r"[A-Za-z0-9+/]{16}-[A-Za-z0-9+/=]+", text):
+                            envelopes.append(text)
+                        stack.pop()
+                        if stack:
+                            stack[-1].remove(node)
+                        node.clear()
                 else:
                     envelopes.append(data.decode("ascii"))
         return envelopes
@@ -268,7 +284,7 @@ class Bootstrap:
             self.mutable_directory(self.root / name)
         for relative, (_, data, _) in files.items():
             target = self.root / relative
-            self.require(not target.exists() or self.read_data(target) == data,
+            self.require(not target.exists() or self.read_data(target, relative) == data,
                          "Persistent state requires explicit collision reconciliation")
             if not target.exists():
                 self.publish_state(target, data)
@@ -376,7 +392,9 @@ class Bootstrap:
             self.require(before.is_dir() == after.is_dir(), "Container archive file type changed")
             os.chown(after, metadata.st_uid, metadata.st_gid, follow_symlinks=False)
             if before.is_file():
-                self.require(self.read_data(before) == self.read_data(after), "Container archive bytes changed")
+                state_path = source.name + "/" + relative
+                self.require(self.read_data(before, state_path) == self.read_data(after, state_path),
+                             "Container archive bytes changed")
                 with after.open("rb") as saved:
                     os.fsync(saved.fileno())
             else:
@@ -458,7 +476,7 @@ class Bootstrap:
             files = self.state_files()
             for relative, (_, data, _) in files.items():
                 target = self.root / relative
-                self.require(not target.exists() or self.read_data(target) == data,
+                self.require(not target.exists() or self.read_data(target, relative) == data,
                              "Persistent state requires explicit collision reconciliation")
             existing = any(not row[2] for row in files.values())
             canonical = self.store.path(self.policy.KEY_PATH)

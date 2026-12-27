@@ -112,6 +112,38 @@ class ContainerCredentials(unittest.TestCase):
         self.assertEqual((self.home / 'user/kura_custom.properties').read_bytes(), b'kura.snapshots.encrypt=false\n')
         self.assertTrue((self.home / 'user').resolve() == (self.volume / 'user').resolve())
 
+    def test_large_snapshot_survives_restart_and_all_envelopes_are_checked(self):
+        self.prepare()
+        key = self.key()
+        snapshot = self.volume / "user/snapshots/snapshot_123.xml"
+        prefix = (b"<configs><value>" + envelope(key) + b"</value>"
+                  + b"<channel>data</channel>" * 800000 + b"<config><value>")
+        self.assertGreater(len(prefix), B.MAX_STATE_BYTES)
+        write(snapshot, prefix + envelope(key) + b"</value></config></configs>")
+        before = file_state(self.volume)
+        self.prepare()
+        self.assert_retained(before)
+        write(snapshot, prefix + envelope(secrets.token_bytes(32)) + b"</value></config></configs>")
+        with self.assertRaisesRegex(P.Refused, "does not match"):
+            self.prepare()
+        self.assertEqual(self.key(), key)
+        self.assertEqual(self.keytool_calls, 1)
+
+    def test_large_file_budget_is_only_for_numbered_snapshots_and_is_bounded(self):
+        boot = self.bootstrap()
+        for relative, limit in (("data/snapshot_1.xml", B.MAX_STATE_BYTES),
+                                ("user/snapshots/snapshot_bad.xml", B.MAX_STATE_BYTES),
+                                ("user/snapshots/snapshot_1.xml.bak", B.MAX_STATE_BYTES),
+                                ("user/snapshots/snapshot_1.xml", B.MAX_SNAPSHOT_BYTES)):
+            with self.subTest(relative=relative):
+                target = self.volume / relative
+                write(target, b"")
+                with target.open("wb") as stream:
+                    stream.truncate(limit + 1)
+                with self.assertRaisesRegex(P.Refused, "exceeds its limit"):
+                    boot.state_files()
+                target.unlink()
+
     def test_interrupted_keytool_output_does_not_block_fresh_volume_resume(self):
         child = os.fork()
         if child == 0:

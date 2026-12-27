@@ -79,6 +79,13 @@ compatibility symlink. Core opens the parent of the operation journal with
 even for unused operation IDs. Reuse the original volume on upgrade and
 check outstanding IDs against their original receipts before making changes.
 
+The bootstrap accepts up to 64 MiB per numbered Kura snapshot
+(`user/snapshots/snapshot_<digits>.xml`). Other state files retain the 16 MiB
+limit. Keep the same limits during volume migration and archive verification.
+When testing a large Wires deployment, restart on the same volume and compare
+the graph, channel configuration and live reads. An empty-volume startup
+alone does not exercise snapshot verification.
+
 ## Codebase Memory MCP — Code Intelligence
 
 This project is indexed by **codebase-memory-mcp**. Always use it BEFORE grep/find or reading files when you need to understand or locate code. The skill at `~/.claude/skills/codebase-memory/` contains the full decision matrix and workflow.
